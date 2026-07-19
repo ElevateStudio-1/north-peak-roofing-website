@@ -17,11 +17,19 @@ function subscribe(onStoreChange: () => void) {
   };
 }
 
+function isAppleTouchDevice() {
+  return (
+    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+  );
+}
+
 function getSnapshot() {
   return (
     window.matchMedia("(pointer: coarse)").matches ||
     window.matchMedia("(hover: none)").matches ||
-    (navigator.maxTouchPoints > 0 && window.innerWidth < 1024)
+    (navigator.maxTouchPoints > 0 && window.innerWidth < 1024) ||
+    isAppleTouchDevice()
   );
 }
 

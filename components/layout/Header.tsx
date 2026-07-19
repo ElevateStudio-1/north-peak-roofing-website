@@ -1,20 +1,14 @@
 "use client";
 
+import { MobileMenu } from "@/components/layout/MobileMenu";
 import { ButtonLink } from "@/components/ui/Button";
-import { useCoarsePointer } from "@/hooks/useCoarsePointer";
 import { CTAS, COMPANY, NAV_LINKS } from "@/lib/site-config";
 import { getHashFromHref, getScrollOffset } from "@/lib/scroll";
 import { cn } from "@/lib/utils";
 import { Menu, Mountain, Phone, X } from "lucide-react";
-import {
-  motion,
-  useMotionValueEvent,
-  useScroll,
-  useTransform,
-} from "framer-motion";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 function getHash(href: string) {
   return getHashFromHref(href);
@@ -22,27 +16,34 @@ function getHash(href: string) {
 
 export function Header() {
   const pathname = usePathname();
-  const isCoarse = useCoarsePointer();
-  const headerRef = useRef<HTMLElement>(null);
+  const menuId = useId();
   const navBarRef = useRef<HTMLDivElement>(null);
+  const scrollLockY = useRef(0);
   const [isScrolled, setIsScrolled] = useState(false);
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [activeSection, setActiveSection] = useState("");
-  const { scrollY } = useScroll();
 
-  useMotionValueEvent(scrollY, "change", (latest) => {
-    setIsScrolled(latest > 24);
-  });
+  const closeMobileMenu = useCallback(() => {
+    setIsMobileOpen(false);
+  }, []);
 
-  const navScale = useTransform(scrollY, [0, 120], [1, 0.975]);
-  const navGlowOpacity = useTransform(scrollY, [0, 120], [0, 0.05]);
+  // Native scroll listener in useEffect — never setState from Framer Motion
+  // insertion/layout subscriptions (those fire before the fiber has mounted).
+  useEffect(() => {
+    const syncScrolled = () => {
+      setIsScrolled(window.scrollY > 24);
+    };
+
+    syncScrolled();
+    window.addEventListener("scroll", syncScrolled, { passive: true });
+    return () => window.removeEventListener("scroll", syncScrolled);
+  }, []);
 
   useEffect(() => {
     const navBar = navBarRef.current;
     if (!navBar) return;
 
     const updateHeaderHeight = () => {
-      // Measure the sticky bar only — not the mobile drawer
       const height = navBar.getBoundingClientRect().height;
       const topOffset = navBar.getBoundingClientRect().top;
       const totalOccupied = Math.max(height + Math.max(topOffset, 0), height);
@@ -53,7 +54,6 @@ export function Header() {
     };
 
     updateHeaderHeight();
-
     const observer = new ResizeObserver(updateHeaderHeight);
     observer.observe(navBar);
     window.addEventListener("resize", updateHeaderHeight);
@@ -64,25 +64,51 @@ export function Header() {
     };
   }, [isScrolled]);
 
-  useEffect(() => {
-    document.body.style.overflow = isMobileOpen ? "hidden" : "";
-    return () => {
-      document.body.style.overflow = "";
-    };
-  }, [isMobileOpen]);
-
+  // iOS Safari: overflow:hidden alone is not enough — lock with position:fixed.
   useEffect(() => {
     if (!isMobileOpen) return;
 
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setIsMobileOpen(false);
-      }
+    scrollLockY.current = window.scrollY;
+    const { body, documentElement } = document;
+    const previous = {
+      overflow: body.style.overflow,
+      position: body.style.position,
+      top: body.style.top,
+      left: body.style.left,
+      right: body.style.right,
+      width: body.style.width,
     };
 
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    body.style.overflow = "hidden";
+    body.style.position = "fixed";
+    body.style.top = `-${scrollLockY.current}px`;
+    body.style.left = "0";
+    body.style.right = "0";
+    body.style.width = "100%";
+    documentElement.classList.add("mobile-nav-open");
+
+    return () => {
+      body.style.overflow = previous.overflow;
+      body.style.position = previous.position;
+      body.style.top = previous.top;
+      body.style.left = previous.left;
+      body.style.right = previous.right;
+      body.style.width = previous.width;
+      documentElement.classList.remove("mobile-nav-open");
+      window.scrollTo(0, scrollLockY.current);
+    };
   }, [isMobileOpen]);
+
+  useEffect(() => {
+    const media = window.matchMedia("(min-width: 1024px)");
+
+    const onChange = (event: MediaQueryListEvent) => {
+      if (event.matches) setIsMobileOpen(false);
+    };
+
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
 
   useEffect(() => {
     if (pathname !== "/") return;
@@ -97,11 +123,7 @@ export function Header() {
       }
     };
 
-    const onHashChange = () => {
-      syncFromHash();
-    };
-
-    // Defer initial sync so we don't setState synchronously inside the effect body.
+    // Defer until after paint so this never races the first commit.
     const frameId = window.requestAnimationFrame(syncFromHash);
 
     const sections = sectionIds
@@ -123,38 +145,38 @@ export function Header() {
         }
       },
       {
-        // Pixel-only rootMargin — percentage values break IntersectionObserver on iOS.
         rootMargin: `-${getScrollOffset()}px 0px -${Math.round(window.innerHeight * 0.45)}px 0px`,
         threshold: [0, 0.15, 0.35, 0.55],
       },
     );
 
     sections.forEach((section) => observer.observe(section));
-    window.addEventListener("hashchange", onHashChange);
+    window.addEventListener("hashchange", syncFromHash);
 
     return () => {
       window.cancelAnimationFrame(frameId);
       observer.disconnect();
-      window.removeEventListener("hashchange", onHashChange);
+      window.removeEventListener("hashchange", syncFromHash);
     };
   }, [pathname, isScrolled]);
 
-  const isLinkActive = (href: string) => {
-    const hash = getHash(href);
-    return pathname === "/" && Boolean(hash) && activeSection === hash;
-  };
+  const isLinkActive = useCallback(
+    (href: string) => {
+      const hash = getHash(href);
+      return pathname === "/" && Boolean(hash) && activeSection === hash;
+    },
+    [pathname, activeSection],
+  );
 
   return (
-    <header ref={headerRef} className="fixed inset-x-0 top-0 z-50">
-      <motion.div
+    <header className="fixed inset-x-0 top-0 z-[100]">
+      <div
         ref={navBarRef}
         data-nav-bar
-        // Scale transforms break iOS Safari hit-testing on the hamburger button.
-        style={isCoarse ? undefined : { scale: navScale }}
         className={cn(
           "relative mx-auto flex max-w-7xl items-center justify-between px-4 transition-all duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] sm:px-6 lg:px-8",
           isScrolled
-            ? "mx-3 mt-3 max-w-[calc(80rem-1.5rem)] rounded-2xl border border-glass-border/80 bg-charcoal-950/85 px-4 py-2.5 shadow-glass-lg backdrop-blur-2xl sm:mx-4 sm:mt-4 sm:px-6 lg:mx-8"
+            ? "mx-3 mt-3 max-w-[calc(80rem-1.5rem)] rounded-2xl border border-glass-border/80 bg-charcoal-950/85 px-4 py-2.5 shadow-glass-lg backdrop-blur-2xl sm:mx-4 sm:mt-4 sm:px-6 lg:mx-8 lg:scale-[0.975]"
             : "border-b border-glass-border/40 bg-black/30 py-3 shadow-glass backdrop-blur-2xl sm:py-3.5",
         )}
       >
@@ -162,7 +184,7 @@ export function Header() {
           href="/"
           className="group flex min-w-0 items-center gap-2.5 text-white transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-charcoal-950 sm:gap-3"
           aria-label={`${COMPANY.name} home`}
-          onClick={() => setIsMobileOpen(false)}
+          onClick={closeMobileMenu}
         >
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-glass-border bg-glass shadow-glass transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:border-white/20 group-hover:bg-glass-hover sm:h-10 sm:w-10">
             <Mountain
@@ -186,7 +208,6 @@ export function Header() {
         >
           {NAV_LINKS.map((link) => {
             const active = isLinkActive(link.href);
-
             return (
               <a
                 key={link.href}
@@ -225,70 +246,28 @@ export function Header() {
 
         <button
           type="button"
-          className="relative z-10 flex h-11 w-11 shrink-0 touch-manipulation items-center justify-center rounded-xl border border-glass-border bg-glass text-white transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-white/20 hover:bg-glass-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-charcoal-950 lg:hidden"
+          className="relative z-10 flex h-11 w-11 shrink-0 cursor-pointer touch-manipulation select-none items-center justify-center rounded-xl border border-glass-border bg-glass text-white transition-colors duration-300 hover:border-white/20 hover:bg-glass-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-charcoal-950 lg:hidden"
+          style={{ WebkitTapHighlightColor: "transparent" }}
           aria-expanded={isMobileOpen}
-          aria-controls="mobile-navigation"
+          aria-controls={menuId}
+          aria-haspopup="dialog"
           aria-label={isMobileOpen ? "Close menu" : "Open menu"}
           onClick={() => setIsMobileOpen((open) => !open)}
         >
           {isMobileOpen ? (
-            <X className="h-5 w-5" aria-hidden />
+            <X className="pointer-events-none h-5 w-5" aria-hidden />
           ) : (
-            <Menu className="h-5 w-5" aria-hidden />
+            <Menu className="pointer-events-none h-5 w-5" aria-hidden />
           )}
         </button>
+      </div>
 
-        <motion.span
-          aria-hidden
-          style={{ opacity: navGlowOpacity }}
-          className="pointer-events-none absolute inset-0 -z-10 rounded-[inherit] bg-white/[0.03]"
-        />
-      </motion.div>
-
-      {/* Plain DOM drawer — AnimatePresence/motion can fail to paint on iOS Safari. */}
-      {isMobileOpen && (
-        <div
-          id="mobile-navigation"
-          className="relative z-50 mx-3 mt-2 max-h-[calc(100dvh-var(--header-height)-1rem)] overflow-y-auto rounded-2xl border border-glass-border bg-charcoal-950/95 p-6 shadow-glass-lg backdrop-blur-2xl sm:mx-4 lg:hidden"
-        >
-          <nav className="flex flex-col gap-1" aria-label="Mobile navigation">
-            {NAV_LINKS.map((link) => {
-              const active = isLinkActive(link.href);
-              return (
-                <a
-                  key={link.href}
-                  href={link.href}
-                  aria-current={active ? "true" : undefined}
-                  className={cn(
-                    "rounded-xl px-3 py-3 text-base transition-colors duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
-                    active
-                      ? "bg-white/[0.04] text-white"
-                      : "text-white/70 hover:bg-white/[0.03] hover:text-white",
-                  )}
-                  onClick={() => setIsMobileOpen(false)}
-                >
-                  {link.label}
-                </a>
-              );
-            })}
-            <a
-              href={COMPANY.phoneHref}
-              className="mt-2 flex items-center gap-2 rounded-xl border-t border-white/10 px-3 pt-4 text-white transition-colors duration-300 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              <Phone className="h-4 w-4" aria-hidden />
-              {COMPANY.phone}
-            </a>
-            <ButtonLink
-              href={CTAS.primary.href}
-              className="mt-3 w-full"
-              onClick={() => setIsMobileOpen(false)}
-            >
-              {CTAS.primary.label}
-            </ButtonLink>
-          </nav>
-        </div>
-      )}
+      <MobileMenu
+        open={isMobileOpen}
+        onClose={closeMobileMenu}
+        isLinkActive={isLinkActive}
+        menuId={menuId}
+      />
     </header>
   );
 }

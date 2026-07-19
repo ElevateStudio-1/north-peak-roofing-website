@@ -185,6 +185,49 @@ body {
   overflow-x: hidden;
 }
 
+/* Locked while the full-screen mobile nav is open (iOS Safari).
+   Do NOT set touch-action:none here — that blocks taps inside the menu. */
+html.mobile-nav-open,
+html.mobile-nav-open body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+@keyframes mobile-menu-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes mobile-menu-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-0.5rem);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.mobile-menu-backdrop {
+  animation: mobile-menu-fade 200ms ease-out both;
+}
+
+.mobile-menu-panel {
+  animation: mobile-menu-enter 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mobile-menu-backdrop,
+  .mobile-menu-panel {
+    animation: none;
+  }
+}
+
 ::selection {
   background-color: var(--color-accent);
   color: var(--color-white);
